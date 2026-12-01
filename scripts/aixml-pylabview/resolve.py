@@ -68,6 +68,10 @@ def labview_root():
         for d in sorted(glob.glob(os.path.join(base, "LabVIEW 20*")), reverse=True):
             if os.path.exists(os.path.join(d, "LabVIEW.exe")):
                 return d
+    # Linux: /usr/local/natinst/LabVIEW-2026-64/labview
+    for d in sorted(glob.glob("/usr/local/natinst/LabVIEW-20*"), reverse=True):
+        if os.path.exists(os.path.join(d, "labview")):
+            return d
     return None
 
 
@@ -108,8 +112,13 @@ def labview_identity(lv_root):
         return _LV_IDENTITY[key]
     version, bits = None, None
     try:
-        with open(os.path.join(lv_root, "LabVIEW.exe"), "rb") as fh:
+        exe = os.path.join(lv_root, "LabVIEW.exe")
+        if not os.path.exists(exe) and os.path.exists(os.path.join(lv_root, "labview")):
+            exe = os.path.join(lv_root, "labview")      # Linux; its ELF has no version resource
+        with open(exe, "rb") as fh:
             data = fh.read()
+        if data[:4] == b"\x7fELF":
+            bits = {1: 32, 2: 64}.get(data[4])
         if data[:2] == b"MZ":
             pe = int.from_bytes(data[0x3C:0x40], "little")
             if data[pe:pe + 4] == b"PE\0\0":
@@ -124,7 +133,7 @@ def labview_identity(lv_root):
     except OSError:
         pass
     if version is None:
-        m = re.search(r"LabVIEW (20)?(\d\d)\b", os.path.basename(os.path.normpath(lv_root)))
+        m = re.search(r"LabVIEW[ -](20)?(\d\d)\b", os.path.basename(os.path.normpath(lv_root)))
         if m:
             version = (int(m.group(2)), 99)
     if bits is None and "(x86)" in lv_root:

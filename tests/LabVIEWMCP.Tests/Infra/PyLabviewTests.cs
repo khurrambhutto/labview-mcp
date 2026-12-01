@@ -88,12 +88,37 @@ public sealed class PyLabviewTests : IDisposable
     [InlineData(true, false)]
     public void AHalfBundleIsNotAcceptedAsOne(bool withPython, bool withReadRsrc)
     {
+        // On Linux and macOS the bundle's python.exe is never used - the system python3 runs
+        // app\ (PyLabview.SystemPython) - so a bundle without python.exe is a whole one there.
+        if (!withPython && !OperatingSystem.IsWindows()) return;
         var root = FakeBundle(NewDirectory(), withPython, withReadRsrc);
         Environment.SetEnvironmentVariable(PyLabview.DirectoryVariable, root);
 
         var bundle = PyLabview.Locate();
 
         Assert.True(bundle is null || bundle.Directory != root);
+    }
+
+    /// <summary>
+    /// Linux and macOS: the bundle's app\ folder runs on the system interpreter, and the
+    /// process sees app\ on its module path the way the Windows ._pth file pins it.
+    /// </summary>
+    [Fact]
+    public void OffWindowsTheSystemPythonRunsTheBundle()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var python = PyLabview.SystemPython();
+        if (python is null) return; // no python3 on this machine: nothing to assert
+        var root = FakeBundle(NewDirectory(), withPython: false, withReadRsrc: true);
+        Environment.SetEnvironmentVariable(PyLabview.DirectoryVariable, root);
+
+        var bundle = PyLabview.Locate();
+
+        Assert.NotNull(bundle);
+        Assert.Equal(python, bundle.PythonExe);
+        var info = new System.Diagnostics.ProcessStartInfo(bundle.PythonExe);
+        PyLabview.ApplyEnvironment(info, bundle);
+        Assert.Equal(Path.Combine(root, "app"), info.Environment["PYTHONPATH"]);
     }
 
     [Fact]

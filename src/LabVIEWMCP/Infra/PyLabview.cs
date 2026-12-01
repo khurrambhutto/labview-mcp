@@ -47,12 +47,48 @@ internal static class PyLabview
         foreach (var candidate in CandidateDirectories())
         {
             if (string.IsNullOrWhiteSpace(candidate)) continue;
-            var python = Path.Combine(candidate, "python.exe");
             var readRsrc = Path.Combine(candidate, "app", "pylabview", "readRSRC.py");
-            if (!File.Exists(python) || !File.Exists(readRsrc)) continue;
+            if (!File.Exists(readRsrc)) continue;
+            // The bundled interpreter is a Windows build (python.exe + DLLs). On Linux and macOS
+            // the same pure-Python app\ folder runs on the system's python3 instead, so only the
+            // interpreter differs between the platforms (ApplyEnvironment adds app\ to its path).
+            var python = OperatingSystem.IsWindows() ? Path.Combine(candidate, "python.exe") : SystemPython();
+            if (python is null || (OperatingSystem.IsWindows() && !File.Exists(python))) continue;
             return Describe(candidate, python, readRsrc);
         }
         return null;
+    }
+
+    /// <summary>Overrides the interpreter on Linux and macOS (default: python3 on PATH).</summary>
+    public const string PythonVariable = "LABVIEWMCP_PYTHON";
+
+    /// <summary>
+    /// The interpreter for a non-Windows host: LABVIEWMCP_PYTHON, else the first python3 on PATH.
+    /// Null when neither exists. pylabview needs Python 3.11 or newer; Pillow is optional (icons).
+    /// </summary>
+    internal static string? SystemPython()
+    {
+        var configured = Environment.GetEnvironmentVariable(PythonVariable);
+        if (!string.IsNullOrWhiteSpace(configured)) return File.Exists(configured) ? configured : null;
+        foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
+        {
+            if (string.IsNullOrWhiteSpace(dir)) continue;
+            var candidate = Path.Combine(dir, "python3");
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Makes a system interpreter see what the Windows bundle's pythonNNN._pth pins: the bundle's
+    /// app\ folder on the module path and no user site-packages. A no-op on Windows, where the
+    /// ._pth file beside python.exe already does it.
+    /// </summary>
+    internal static void ApplyEnvironment(ProcessStartInfo info, Bundle bundle)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        info.Environment["PYTHONPATH"] = Path.Combine(bundle.Directory, "app");
+        info.Environment["PYTHONNOUSERSITE"] = "1";
     }
 
     private static IEnumerable<string> CandidateDirectories()
@@ -215,6 +251,7 @@ internal static class PyLabview
         // rawFallbackWarnings that name no block and mean no fallback happened - which is exactly
         // the signal that field exists to give. Measured after provisioning on 3.14.5; a bundle
         // built from 3.11 or 3.12 emits none, so this only shows on a newer build machine.
+        ApplyEnvironment(info, bundle);
         info.ArgumentList.Add("-W");
         info.ArgumentList.Add("ignore::SyntaxWarning");
         info.ArgumentList.Add(script);

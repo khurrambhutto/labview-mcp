@@ -229,6 +229,7 @@ internal static class PythonWorkers
                 WorkingDirectory = bundle.Directory,
                 StandardOutputEncoding = System.Text.Encoding.UTF8,
             };
+            PyLabview.ApplyEnvironment(info, bundle);
             // the same warning filter as the subprocess route (PyLabview.RunAsync says why)
             info.ArgumentList.Add("-W");
             info.ArgumentList.Add("ignore::SyntaxWarning");

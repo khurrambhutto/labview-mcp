@@ -22,6 +22,8 @@ public class LabViewLocatorTests
     [InlineData("LabVIEW 2031", 2031)]
     [InlineData("LabVIEW 2025 SP1", 2025)]
     [InlineData("labview 2024", 2024)]
+    [InlineData("LabVIEW-2026-64", 2026)]   // Linux: /usr/local/natinst/LabVIEW-2026-64
+    [InlineData("LabVIEW-2025", 2025)]
     public void ReleaseIsParsedFromAnyFolderName(string folder, int expected)
     {
         Assert.True(LabViewLocator.TryParseRelease(folder, out var release));
@@ -147,5 +149,47 @@ public class LabViewLocatorTests
         // If any 32-bit build of that release exists, the pick must be 32-bit.
         if (installs.Any(i => i.Release == pick.Release && i.Is32Bit))
             Assert.True(pick.Is32Bit);
+    }
+
+    // ---------- Linux layout ----------
+
+    private static string ElfFile(string path, byte elfClass)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, [0x7F, (byte)'E', (byte)'L', (byte)'F', elfClass, 1, 1, 0]);
+        return path;
+    }
+
+    [Fact]
+    public void LinuxInstallsAreFoundUnderTheNatinstRoot()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "lvloc-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            ElfFile(Path.Combine(root, "LabVIEW-2026-64", "labview"), 2);
+            ElfFile(Path.Combine(root, "LabVIEW-2025", "labview"), 1);
+            Directory.CreateDirectory(Path.Combine(root, "LabVIEW-2024-64"));     // no executable
+            Directory.CreateDirectory(Path.Combine(root, "nilvcli"));             // not LabVIEW
+
+            var found = LabViewLocator.DiscoverLinux(root).OrderBy(i => i.Release).ToList();
+
+            Assert.Equal([2025, 2026], found.Select(i => i.Release));
+            Assert.True(found[0].Is32Bit);
+            Assert.False(found[1].Is32Bit);
+            Assert.EndsWith(Path.Combine("LabVIEW-2026-64", "labview"), found[1].ExePath);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public void BitnessIsReadFromAnElfHeader()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "lvelf-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Assert.False(LabViewLocator.ReadIs32Bit(ElfFile(Path.Combine(dir, "a64"), 2)));
+            Assert.True(LabViewLocator.ReadIs32Bit(ElfFile(Path.Combine(dir, "a32"), 1)));
+        }
+        finally { Directory.Delete(dir, recursive: true); }
     }
 }

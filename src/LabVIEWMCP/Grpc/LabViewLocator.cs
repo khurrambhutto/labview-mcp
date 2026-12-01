@@ -26,9 +26,13 @@ internal sealed record LabViewInstall(string ExePath, int Release, bool Is32Bit,
 /// </summary>
 internal static class LabViewLocator
 {
-    /// <summary>Folder names look like "LabVIEW 2026", possibly with a trailing qualifier.</summary>
+    /// <summary>Folder names look like "LabVIEW 2026" (Windows), possibly with a trailing
+    /// qualifier, or "LabVIEW-2026-64" (Linux, under /usr/local/natinst).</summary>
     private static readonly Regex FolderPattern =
-        new(@"^LabVIEW\s+(?<release>\d{2,4})\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        new(@"^LabVIEW[\s-]+(?<release>\d{2,4})\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>Where NI's Linux installer puts LabVIEW: /usr/local/natinst/LabVIEW-2026-64/labview.</summary>
+    internal const string LinuxRoot = "/usr/local/natinst";
 
     /// <summary>Running LabVIEW processes — NOT this MCP server, whose name also starts with "LabVIEW".</summary>
     public static IReadOnlyList<Process> RunningInstances()
@@ -46,6 +50,7 @@ internal static class LabViewLocator
     /// <summary>Every LabVIEW installation under the standard program-files roots.</summary>
     public static IReadOnlyList<LabViewInstall> Discover()
     {
+        if (!OperatingSystem.IsWindows()) return DiscoverLinux(LinuxRoot);
         var found = new List<LabViewInstall>();
 
         foreach (var root in ProgramFilesRoots())
@@ -71,6 +76,30 @@ internal static class LabViewLocator
             }
         }
 
+        return found;
+    }
+
+    /// <summary>
+    /// The Linux layout: one folder per release and bitness under <paramref name="root"/>
+    /// ("LabVIEW-2026-64"), each holding a `labview` executable (a symlink to `labviewcommunity`
+    /// on the Community edition). Bitness is read from the ELF header, the folder suffix is the
+    /// fallback.
+    /// </summary>
+    internal static IReadOnlyList<LabViewInstall> DiscoverLinux(string root)
+    {
+        var found = new List<LabViewInstall>();
+        IEnumerable<string> folders;
+        try { folders = Directory.EnumerateDirectories(root, "LabVIEW*"); }
+        catch { return found; }
+        foreach (var folder in folders)
+        {
+            var name = Path.GetFileName(folder);
+            if (!TryParseRelease(name, out var release)) continue;
+            var exe = Path.Combine(folder, "labview");
+            if (!File.Exists(exe)) continue;
+            var is32 = ReadIs32Bit(exe) ?? !name.EndsWith("-64", StringComparison.Ordinal);
+            found.Add(new LabViewInstall(exe, release, is32, name));
+        }
         return found;
     }
 
@@ -105,7 +134,7 @@ internal static class LabViewLocator
             .FirstOrDefault();
 
     /// <summary>
-    /// Bitness straight from the PE header, so an installation outside the conventional
+    /// Bitness straight from the PE header (or the ELF class on Linux), so an installation outside the conventional
     /// program-files root is still classified correctly. Null when the file cannot be read
     /// or carries an unexpected machine type.
     /// </summary>
@@ -116,6 +145,10 @@ internal static class LabViewLocator
             using var stream = File.OpenRead(exePath);
             using var reader = new BinaryReader(stream);
 
+            var magic = reader.ReadUInt32();
+            if (magic == 0x464C_457F)                                // "\x7FELF" (Linux)
+                return reader.ReadByte() switch { 1 => true, 2 => false, _ => null };  // EI_CLASS
+            stream.Position = 0;
             if (reader.ReadUInt16() != 0x5A4D) return null;          // "MZ"
             stream.Position = 0x3C;
             stream.Position = reader.ReadInt32();                    // e_lfanew
